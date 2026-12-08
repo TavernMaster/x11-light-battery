@@ -5,13 +5,13 @@
 ### Windows x64 · PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/TavernMaster/x11-light-battery/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/TavernMaster/x11-light-battery/refs/heads/main/install.ps1 | iex
 ```
 
 ### Linux x86_64 · терминал
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/TavernMaster/x11-light-battery/main/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/TavernMaster/x11-light-battery/refs/heads/main/install.sh | sh
 ```
 
 1. Закройте фирменную программу X11 и выберите **1. Тест цветов**. Мышь покажет пять цветов по 1,5 секунды и вернёт прежнюю подсветку.
