@@ -17,8 +17,8 @@ const RECEIVER_PID: u16 = 0xfa60;
 const WIRED_PID: u16 = 0xfa55;
 const BATTERY_PAGE: u16 = 0x0a;
 const CONFIG_PAGE: u16 = 0x0b;
-const ACK_TIMEOUT: Duration = Duration::from_millis(500);
-const SETTLE_TIME: Duration = Duration::from_secs(2);
+const WRITE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_ATTEMPTS: usize = 2;
 
 pub struct Receiver {
     battery: HidDevice,
@@ -113,6 +113,33 @@ impl Receiver {
         }
         Ok(None)
     }
+
+    fn write_once(&self, config: &HidDevice, light: Light) -> Result<bool> {
+        // Clear any queued ACKs before sending another command with the same report ID.
+        let mut data = [0; 64];
+        loop {
+            let size = self.battery.read_timeout(&mut data, 0)?;
+            if size == 0 {
+                break;
+            }
+            if let Some(battery) = protocol::receiver_battery(&data[..size]) {
+                self.pending_battery.set(Some(battery));
+            }
+        }
+        config
+            .send_feature_report(&light.packet())
+            .context("send lighting over USB")?;
+        if let Some(code) = self.wait_for(WRITE_CONFIRM_TIMEOUT, protocol::receiver_light_ack)? {
+            ensure!(
+                code == 0,
+                "mouse refused lighting change (status {code:#04x})"
+            );
+            return Ok(true);
+        }
+        // Some receivers do not forward the ACK, so verify the settled profile directly.
+        let confirmed = Self::read_profile(config).context("read lighting back over USB")?;
+        Ok(confirmed == light)
+    }
 }
 
 impl Mouse for Receiver {
@@ -136,35 +163,14 @@ impl Mouse for Receiver {
             .config
             .as_ref()
             .context("receiver lighting channel is closed")?;
-        // Clear any queued ACKs before sending another command with the same report ID.
-        let mut data = [0; 64];
-        loop {
-            let size = self.battery.read_timeout(&mut data, 0)?;
-            if size == 0 {
-                break;
-            }
-            if let Some(battery) = protocol::receiver_battery(&data[..size]) {
-                self.pending_battery.set(Some(battery));
+        // A missing ACK and unchanged profile can mean the radio dropped a command.
+        for _ in 0..WRITE_ATTEMPTS {
+            if self.write_once(config, light)? {
+                return Ok(());
             }
         }
-        let sent = Instant::now();
-        config
-            .send_feature_report(&light.packet())
-            .context("send lighting over USB")?;
-        if let Some(code) = self.wait_for(ACK_TIMEOUT, protocol::receiver_light_ack)? {
-            ensure!(
-                code == 0,
-                "mouse refused lighting change (status {code:#04x})"
-            );
-        } else {
-            // Some receivers do not forward the ACK. Let the write settle before requesting a profile.
-            thread::sleep(SETTLE_TIME.saturating_sub(sent.elapsed()));
-            let confirmed = Self::read_profile(config).context("read lighting back over USB")?;
-            ensure!(
-                confirmed == light,
-                "mouse did not store the requested lighting"
-            );
-        }
-        Ok(())
+        bail!(
+            "mouse did not confirm the requested lighting after {WRITE_ATTEMPTS} attempts; wake it and try again"
+        )
     }
 }
