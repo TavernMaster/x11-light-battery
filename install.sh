@@ -8,6 +8,7 @@ autostart=${XDG_CONFIG_HOME:-"$HOME/.config"}/autostart/mouse-battery.desktop
 rule=/etc/udev/rules.d/71-x11-light-battery.rules
 temporary=
 restart=0
+tty_mode=
 
 x11_usb_paths() {
     for path in /sys/class/hidraw/hidraw*; do
@@ -20,7 +21,15 @@ x11_usb_paths() {
     done
 }
 
+restore_terminal() {
+    if [ -n "$tty_mode" ]; then
+        stty "$tty_mode" <&3 || true
+        tty_mode=
+    fi
+}
+
 cleanup() {
+    restore_terminal
     if [ -n "$temporary" ]; then
         if [ -f "$temporary/permissions" ]; then
             while read -r node identity group mode; do
@@ -100,7 +109,7 @@ color_test() {
         restart=1
     fi
     grant_test_access || return
-    printf '%s\n' 'Пошевелите мышью и смотрите на подсветку.'
+    printf '%s\n' 'Снимите мышь с зарядки, пошевелите ею и смотрите на подсветку.'
     "$temporary/x11-indicator" --test || return
     printf '%s\n' 'Если увидели пять цветов, выберите «Установить».'
 }
@@ -130,25 +139,85 @@ remove_app() {
     printf '%s\n' 'Mouse Battery удалена.'
 }
 
+draw_menu() {
+    menu_row=0
+    for menu_label in 'Тест цветов' "$1" 'Выход'; do
+        if [ "$menu_row" -eq "$menu_index" ]; then menu_marker='>'; else menu_marker=' '; fi
+        printf '\r\033[2K%s %s\n' "$menu_marker" "$menu_label" >&3
+        menu_row=$((menu_row + 1))
+    done
+}
+
+read_menu_key() {
+    # Keep a trailing character so command substitution preserves an Enter newline.
+    menu_key=$(dd bs=1 count=1 <&3 2>/dev/null && printf '.') || return
+    menu_key=${menu_key%.}
+}
+
+select_menu() {
+    menu_index=0
+    menu_escape=$(printf '\033')
+    menu_newline=$(printf '\n.')
+    menu_newline=${menu_newline%.}
+    menu_return=$(printf '\r')
+    menu_interrupt=$(printf '\003')
+    tty_mode=$(stty -g <&3) || return
+    stty -icanon -echo -isig min 1 time 0 <&3 || { restore_terminal; return 1; }
+    printf '\nMouse Battery · ↑/↓ и Enter\n' >&3
+    draw_menu "$1"
+
+    while read_menu_key; do
+        case $menu_key in
+            "$menu_interrupt") exit 130 ;;
+            "$menu_newline"|"$menu_return")
+                case $menu_index in 0) choice=test ;; 1) choice=manage ;; 2) choice=exit ;; esac
+                restore_terminal
+                return 0
+                ;;
+            "$menu_escape")
+                # Arrow keys normally send ESC [ A/B or ESC O A/B. A bare Escape exits.
+                stty min 0 time 1 <&3
+                read_menu_key || break
+                case $menu_key in
+                    '['|O) read_menu_key || break ;;
+                    '') choice=exit; restore_terminal; return 0 ;;
+                    *) menu_key= ;;
+                esac
+                stty min 1 time 0 <&3
+                case $menu_key in
+                    A) menu_index=$(( (menu_index + 2) % 3 )) ;;
+                    B) menu_index=$(( (menu_index + 1) % 3 )) ;;
+                    *) continue ;;
+                esac
+                printf '\033[3A' >&3
+                draw_menu "$1"
+                ;;
+            '') break ;;
+        esac
+    done
+    restore_terminal
+    return 1
+}
+
 main() {
     if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
         printf '%s\n' 'Для этого релиза требуется Linux x86_64.' >&2
         exit 1
     fi
+    if ! ( : </dev/tty ) 2>/dev/null; then
+        printf '%s\n' 'Откройте установщик в интерактивном терминале.' >&2
+        exit 1
+    fi
+    exec 3<>/dev/tty
     while true; do
         if [ -x "$binary" ]; then action=Удалить; else action=Установить; fi
-        printf '\nMouse Battery\n1. Тест цветов\n2. %s\n0. Выход\nВыберите пункт: ' "$action"
-        IFS= read -r choice </dev/tty || exit
-        case $choice in
-            0|'') exit ;;
-            1|2) ;;
-            *) continue ;;
-        esac
+        select_menu "$action" || exit
+        [ "$choice" != exit ] || exit 0
         temporary=$(mktemp -d "${TMPDIR:-/tmp}/mouse-battery.XXXXXXXX")
         case $choice:$action in
-            1:*) color_test || printf '%s\n' 'Тест не завершён.' >&2 ;;
-            2:Установить) install_app || printf '%s\n' 'Установка не завершена.' >&2 ;;
-            2:Удалить) remove_app || printf '%s\n' 'Удаление не завершено.' >&2 ;;
+            test:*) color_test || printf '%s\n' 'Тест не завершён.' >&2 ;;
+            manage:Установить) install_app || printf '%s\n' 'Установка не завершена.' >&2 ;;
+            manage:Удалить) remove_app || printf '%s\n' 'Удаление не завершено.' >&2 ;;
         esac
         cleanup
     done

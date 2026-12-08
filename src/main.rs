@@ -7,7 +7,7 @@ mod bluetooth;
 #[path = "bluetooth_linux.rs"]
 mod bluetooth;
 mod calibration;
-mod charging;
+mod discovery;
 mod protocol;
 mod receiver;
 mod state;
@@ -18,7 +18,7 @@ use std::{process::ExitCode, time::Duration};
 use anyhow::Result;
 use protocol::{Battery, Light};
 
-trait Mouse {
+trait Mouse: Send {
     fn next_battery(&mut self, timeout: Duration) -> Result<Option<Battery>>;
     fn read_light(&self) -> Result<Light>;
     fn write_light(&self, light: Light) -> Result<()>;

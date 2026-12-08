@@ -6,6 +6,17 @@ pub struct Battery {
     pub external_power: bool,
 }
 
+#[derive(Default)]
+pub struct BatteryFilter(Option<Battery>);
+
+impl BatteryFilter {
+    pub fn accept(&mut self, sample: Battery) -> bool {
+        // The receiver can briefly announce 100% on battery as the mouse reconnects.
+        let previous = self.0.replace(sample);
+        sample.external_power || sample.percent != 100 || previous == Some(sample)
+    }
+}
+
 pub const LIGHT_REPORT: u8 = 0x05;
 pub const PROFILE_REPORT: u8 = 0x0a;
 pub const PROFILE_REQUEST: u8 = 0xa0;
@@ -36,7 +47,13 @@ pub fn battery_led_color(percent: u8) -> Rgb {
 
 pub fn bluetooth_battery(data: &[u8]) -> Option<Battery> {
     match data {
-        [MODEL, 0x40 | 0x41, state @ 1..=3, percent @ 0..=100, ..] => Some(Battery {
+        [
+            MODEL,
+            0x40 | 0x41,
+            state @ (1..=3 | 0x80),
+            percent @ 0..=100,
+            ..,
+        ] => Some(Battery {
             percent: *percent,
             external_power: *state != 1,
         }),
@@ -133,6 +150,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accepts_the_first_reading_except_an_isolated_full_on_battery_report() {
+        let mut filter = BatteryFilter::default();
+        let sample = |percent, external_power| Battery {
+            percent,
+            external_power,
+        };
+        assert!(!filter.accept(sample(100, false)));
+        assert!(filter.accept(sample(42, false)));
+        assert!(filter.accept(sample(43, true)));
+        assert!(!filter.accept(sample(100, false)));
+        assert!(filter.accept(sample(100, false)));
+        assert!(BatteryFilter::default().accept(sample(100, true)));
+    }
+
+    #[test]
     fn gradient_goes_through_yellow() {
         assert_eq!(battery_color(0), [255, 0, 0]);
         assert_eq!(battery_color(25), [255, 128, 0]);
@@ -163,6 +195,10 @@ mod tests {
         );
         assert!(
             bluetooth_battery(&[0x55, 0x40, 0x02, 0x32])
+                .is_some_and(|battery| battery.percent == 50 && battery.external_power)
+        );
+        assert!(
+            receiver_battery(&[0x03, 0x55, 0x40, 0x80, 0x32])
                 .is_some_and(|battery| battery.percent == 50 && battery.external_power)
         );
         assert!(receiver_battery(&[0x03, 0x10, 0x40, 0x01, 0x64]).is_none());

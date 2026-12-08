@@ -75,19 +75,6 @@ impl State {
         }
     }
 
-    pub fn animation_enabled(&self) -> bool {
-        !self.path.join("animation-off").exists()
-    }
-
-    pub fn set_animation_enabled(&self, enabled: bool) -> Result<()> {
-        let path = self.path.join("animation-off");
-        if enabled {
-            remove(&path)
-        } else {
-            Ok(fs::write(path, [])?)
-        }
-    }
-
     pub fn needs_restore(&self) -> bool {
         self.path.join("original-light").exists()
     }

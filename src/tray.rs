@@ -6,7 +6,6 @@ use crate::app::{Control, Display};
 
 const TITLE: &str = "Mouse Battery";
 const LIGHTING: &str = "Подсветка по заряду";
-const ANIMATION: &str = "Анимация зарядки";
 const CLOSE: &str = "Закрыть";
 const SIZE: u32 = 32;
 
@@ -116,10 +115,9 @@ pub fn run(
     let mut previous = control.display.lock().expect("tray display lock").clone();
     let summary = MenuItem::new(TITLE, false, None);
     let lighting = CheckMenuItem::new(LIGHTING, true, previous.lighting, None);
-    let animation = CheckMenuItem::new(ANIMATION, true, previous.animation, None);
     let close = MenuItem::new(CLOSE, true, None);
     let menu = Menu::new();
-    menu.append_items(&[&summary, &lighting, &animation, &close])?;
+    menu.append_items(&[&summary, &lighting, &close])?;
     let tray = TrayIconBuilder::new()
         .with_tooltip(TITLE)
         .with_icon(Icon::from_rgba(rgba(None), SIZE, SIZE)?)
@@ -139,9 +137,6 @@ pub fn run(
             if event.id == *lighting.id() {
                 control.toggle.store(true, Ordering::Relaxed);
             }
-            if event.id == *animation.id() {
-                control.toggle_animation.store(true, Ordering::Relaxed);
-            }
             if event.id == *close.id() {
                 control.quit.store(true, Ordering::Relaxed);
             }
@@ -153,7 +148,6 @@ pub fn run(
             let _ = tray.set_tooltip(Some(tooltip));
             summary.set_text(description);
             lighting.set_checked(display.lighting);
-            animation.set_checked(display.animation);
             if display.charge != previous.charge
                 && let Ok(icon) = Icon::from_rgba(rgba(display.charge), SIZE, SIZE)
             {
@@ -238,15 +232,6 @@ pub fn run(
                     checked: self.display.lighting,
                     activate: Box::new(|tray: &mut Self| {
                         tray.control.toggle.store(true, Ordering::Relaxed);
-                    }),
-                    ..CheckmarkItem::default()
-                }
-                .into(),
-                CheckmarkItem {
-                    label: ANIMATION.into(),
-                    checked: self.display.animation,
-                    activate: Box::new(|tray: &mut Self| {
-                        tray.control.toggle_animation.store(true, Ordering::Relaxed);
                     }),
                     ..CheckmarkItem::default()
                 }

@@ -18,20 +18,52 @@
         if ($process.ExitCode -ne 0) { throw "Mouse Battery завершилась с кодом $($process.ExitCode)." }
     }
 
+    function Select-InstallerAction([string] $operation) {
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+            throw 'Откройте установщик в интерактивном терминале.'
+        }
+
+        $choices = @('Тест цветов', $operation, 'Выход')
+        $actions = @('test', 'manage', 'exit')
+        $selected = 0
+        [Console]::WriteLine("`nMouse Battery · ↑/↓ и Enter")
+        [Console]::WriteLine("> $($choices[0])")
+        [Console]::WriteLine("  $($choices[1])")
+        [Console]::WriteLine("  $($choices[2])")
+        $bottom = [Console]::CursorTop
+        $top = $bottom - $choices.Count
+
+        while ($true) {
+            $next = $selected
+            switch ([Console]::ReadKey($true).Key) {
+                UpArrow   { $next = ($selected + $choices.Count - 1) % $choices.Count }
+                DownArrow { $next = ($selected + 1) % $choices.Count }
+                Enter     { return $actions[$selected] }
+                Escape    { return 'exit' }
+            }
+            if ($next -ne $selected) {
+                [Console]::SetCursorPosition(0, $top + $selected)
+                [Console]::Write(' ')
+                [Console]::SetCursorPosition(0, $top + $next)
+                [Console]::Write('>')
+                [Console]::SetCursorPosition(0, $bottom)
+                $selected = $next
+            }
+        }
+    }
+
     while ($true) {
         $present = Test-Path -LiteralPath $installed -PathType Leaf
         $action = if ($present) { 'Удалить' } else { 'Установить' }
-        Write-Host "`nMouse Battery`n1. Тест цветов`n2. $action`n0. Выход"
-        $choice = Read-Host 'Выберите пункт'
-        if ($choice -eq '0' -or [string]::IsNullOrWhiteSpace($choice)) { break }
-        if ($choice -notin '1','2') { continue }
+        $choice = Select-InstallerAction $action
+        if ($choice -eq 'exit') { break }
 
         $temporary = Join-Path ([IO.Path]::GetTempPath()) ('mouse-battery-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $temporary | Out-Null
         $download = Join-Path $temporary 'x11-indicator.exe'
         $restart = $false
         try {
-            if ($choice -eq '2' -and $present) {
+            if ($choice -eq 'manage' -and $present) {
                 Invoke-Indicator $installed '--quit' $temporary
                 if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup }
                 Remove-Item -LiteralPath $installed
@@ -42,12 +74,12 @@
 
             Write-Host 'Загрузка последнего релиза…'
             Invoke-WebRequest -UseBasicParsing -Uri "$base/x11-indicator-windows-x86_64.exe" -OutFile $download
-            if ($choice -eq '1') {
+            if ($choice -eq 'test') {
                 if ($present -and (Get-Process -Name x11-indicator -ErrorAction SilentlyContinue | Where-Object Path -EQ $installed)) {
                     Invoke-Indicator $installed '--quit' $temporary
                     $restart = $true
                 }
-                Write-Host 'Закройте фирменную X11 Mouse и пошевелите мышью. Смотрите на подсветку.'
+                Write-Host 'Закройте X11 Mouse, снимите мышь с зарядки и смотрите на подсветку.'
                 Invoke-Indicator $download '--test' $temporary
                 Write-Host 'Если увидели пять цветов, выберите «Установить».'
                 continue
