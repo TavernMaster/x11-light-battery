@@ -1,4 +1,4 @@
-﻿& {
+& {
     $ErrorActionPreference = 'Stop'
     $base = 'https://github.com/TavernMaster/x11-light-battery/releases/latest/download'
     $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Mouse Battery'
