@@ -14,11 +14,16 @@
         $stderr = Join-Path $directory 'stderr.txt'
         $process = Start-Process -FilePath $exe -ArgumentList $command -WindowStyle Hidden -Wait -PassThru `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-        Get-Content -LiteralPath $stdout,$stderr -Encoding UTF8 | ForEach-Object { Write-Host $_ }
-        if ($process.ExitCode -ne 0) { throw "Mouse Battery завершилась с кодом $($process.ExitCode)." }
+        $output = Get-Content -LiteralPath $stdout,$stderr -Encoding UTF8
+        if ($process.ExitCode -ne 0) {
+            $message = "Mouse Battery завершилась с кодом $($process.ExitCode)."
+            if ($output) { $message += "`n" + ($output -join "`n") }
+            throw $message
+        }
+        $output | ForEach-Object { Write-Host $_ }
     }
 
-    function Select-InstallerAction([string] $operation) {
+    function Select-InstallerAction([string] $operation, [string] $status, [bool] $failed) {
         if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
             throw 'Откройте установщик в интерактивном терминале.'
         }
@@ -26,7 +31,12 @@
         $choices = @('Тест цветов', $operation, 'Выход')
         $actions = @('test', 'manage', 'exit')
         $selected = 0
-        [Console]::WriteLine("`nMouse Battery · ↑/↓ и Enter")
+        [Console]::Clear()
+        [Console]::WriteLine('Mouse Battery · ↑/↓ и Enter')
+        if ($status) {
+            if ($failed) { Write-Host $status -ForegroundColor Red } else { [Console]::WriteLine($status) }
+            [Console]::WriteLine()
+        }
         [Console]::WriteLine("> $($choices[0])")
         [Console]::WriteLine("  $($choices[1])")
         [Console]::WriteLine("  $($choices[2])")
@@ -52,11 +62,17 @@
         }
     }
 
+    $status = ''
+    $failed = $false
     while ($true) {
         $present = Test-Path -LiteralPath $installed -PathType Leaf
         $action = if ($present) { 'Удалить' } else { 'Установить' }
-        $choice = Select-InstallerAction $action
+        $choice = Select-InstallerAction $action $status $failed
+        [Console]::Clear()
         if ($choice -eq 'exit') { break }
+        $page = if ($choice -eq 'test') { 'Тест цветов' } else { $action }
+        [Console]::WriteLine("Mouse Battery · $page`n")
+        $failed = $false
 
         $temporary = Join-Path ([IO.Path]::GetTempPath()) ('mouse-battery-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $temporary | Out-Null
@@ -68,7 +84,7 @@
                 if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup }
                 Remove-Item -LiteralPath $installed
                 if (-not (Get-ChildItem -LiteralPath $installDir -Force)) { Remove-Item -LiteralPath $installDir }
-                Write-Host 'Mouse Battery удалена.'
+                $status = 'Mouse Battery удалена.'
                 continue
             }
 
@@ -81,7 +97,7 @@
                 }
                 Write-Host 'Закройте X11 Mouse, снимите мышь с зарядки и смотрите на подсветку.'
                 Invoke-Indicator $download '--test' $temporary
-                Write-Host 'Если увидели пять цветов, выберите «Установить».'
+                $status = if ($present) { 'Тест цветов завершён.' } else { 'Если увидели пять цветов, выберите «Установить».' }
                 continue
             }
 
@@ -99,9 +115,10 @@
                 Remove-Item -LiteralPath $installed
                 throw
             }
-            Write-Host 'Mouse Battery установлена и добавлена в автозапуск.'
+            $status = 'Mouse Battery установлена и добавлена в автозапуск.'
         } catch {
-            Write-Host $_.Exception.Message -ForegroundColor Red
+            $status = $_.Exception.Message
+            $failed = $true
         } finally {
             if ($restart) { Start-Process -FilePath $installed -WindowStyle Hidden }
             if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -ErrorAction SilentlyContinue }

@@ -37,7 +37,7 @@ cleanup() {
                 sudo chgrp "$group" "$node" && sudo chmod "$mode" "$node" || true
             done < "$temporary/permissions"
         fi
-        rm -f -- "$temporary/x11-indicator" "$temporary/permissions" "$temporary/udev.rules"
+        rm -f -- "$temporary/x11-indicator" "$temporary/permissions" "$temporary/udev.rules" "$temporary/details"
         rmdir -- "$temporary"
         temporary=
     fi
@@ -61,7 +61,7 @@ grant_test_access() {
     for path in $(x11_usb_paths); do
         node=/dev/${path##*/}
         if [ -r "$node" ] && [ -w "$node" ]; then continue; fi
-        command -v sudo >/dev/null 2>&1 || { printf '%s\n' 'Для временного доступа к USB нужен sudo.'; return 1; }
+        command -v sudo >/dev/null 2>&1 || { printf '%s\n' 'Для временного доступа к USB нужен sudo.' >&2; return 1; }
         stat -c '%n %t:%T:%i %g %a' "$node" >> "$temporary/permissions" || return
         printf '%s\n' 'Временный доступ к USB на время теста.'
         sudo chgrp "$(id -g)" "$node" && sudo chmod g+rw "$node" || return
@@ -79,7 +79,7 @@ refresh_devices() {
 install_usb_rule() {
     [ -f "$rule" ] && return 0
     command -v udevadm >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 || {
-        printf '%s\n' 'Для настройки USB нужны udevadm и sudo.'; return 1;
+        printf '%s\n' 'Для настройки USB нужны udevadm и sudo.' >&2; return 1;
     }
     cat > "$temporary/udev.rules" <<'RULE'
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa55", ENV{X11_LIGHT_BATTERY}="1"
@@ -110,8 +110,7 @@ color_test() {
     fi
     grant_test_access || return
     printf '%s\n' 'Снимите мышь с зарядки, пошевелите ею и смотрите на подсветку.'
-    "$temporary/x11-indicator" --test || return
-    printf '%s\n' 'Если увидели пять цветов, выберите «Установить».'
+    "$temporary/x11-indicator" --test
 }
 
 install_app() {
@@ -125,18 +124,20 @@ install_app() {
         return 1
     fi
     "$binary" </dev/null >/dev/null 2>&1 &
-    printf '%s\n' 'Mouse Battery установлена и добавлена в автозапуск.'
 }
 
 remove_app() {
     "$binary" --quit || return
     if [ -f "$rule" ]; then
         sudo rm -- "$rule" || return
-        refresh_devices || printf '%s\n' 'Переподключите USB, чтобы обновить разрешения.'
+        refresh_devices || printf '%s\n' 'Переподключите USB, чтобы обновить разрешения.' >&2
     fi
     rm -f -- "$binary" "$autostart" || return
     rmdir -- "$bindir" 2>/dev/null || true
-    printf '%s\n' 'Mouse Battery удалена.'
+}
+
+clear_terminal() {
+    printf '\033[2J\033[H' >&3
 }
 
 draw_menu() {
@@ -163,7 +164,11 @@ select_menu() {
     menu_interrupt=$(printf '\003')
     tty_mode=$(stty -g <&3) || return
     stty -icanon -echo -isig min 1 time 0 <&3 || { restore_terminal; return 1; }
-    printf '\nMouse Battery · ↑/↓ и Enter\n' >&3
+    clear_terminal
+    printf 'Mouse Battery · ↑/↓ и Enter\n' >&3
+    if [ -n "$status" ]; then printf '%s\n' "$status" >&3; fi
+    if [ -n "$details" ]; then printf '%s\n' "$details" >&3; fi
+    if [ -n "$status$details" ]; then printf '\n' >&3; fi
     draw_menu "$1"
 
     while read_menu_key; do
@@ -209,16 +214,41 @@ main() {
         exit 1
     fi
     exec 3<>/dev/tty
+    status=
+    details=
     while true; do
         if [ -x "$binary" ]; then action=Удалить; else action=Установить; fi
         select_menu "$action" || exit
+        clear_terminal
         [ "$choice" != exit ] || exit 0
         temporary=$(mktemp -d "${TMPDIR:-/tmp}/mouse-battery.XXXXXXXX")
         case $choice:$action in
-            test:*) color_test || printf '%s\n' 'Тест не завершён.' >&2 ;;
-            manage:Установить) install_app || printf '%s\n' 'Установка не завершена.' >&2 ;;
-            manage:Удалить) remove_app || printf '%s\n' 'Удаление не завершено.' >&2 ;;
+            test:*)
+                page='Тест цветов'
+                run_action=color_test
+                if [ -x "$binary" ]; then
+                    success='Тест цветов завершён.'
+                else
+                    success='Если увидели пять цветов, выберите «Установить».'
+                fi
+                failure='Тест не завершён.'
+                ;;
+            manage:Установить)
+                page=$action
+                run_action=install_app
+                success='Mouse Battery установлена и добавлена в автозапуск.'
+                failure='Установка не завершена.'
+                ;;
+            manage:Удалить)
+                page=$action
+                run_action=remove_app
+                success='Mouse Battery удалена.'
+                failure='Удаление не завершено.'
+                ;;
         esac
+        printf 'Mouse Battery · %s\n\n' "$page" >&3
+        if "$run_action" 2>"$temporary/details"; then status=$success; else status=$failure; fi
+        details=$(cat "$temporary/details")
         cleanup
     done
 }
