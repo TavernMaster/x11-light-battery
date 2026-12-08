@@ -1,0 +1,28 @@
+[package]
+name = "x11-indicator"
+version = "0.1.0"
+edition = "2024"
+description = "Attack Shark X11 lighting that follows its battery level"
+
+[dependencies]
+anyhow = "1"
+ctrlc = { version = "3.5", features = ["termination"] }
+
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+tray-icon = { version = "0.28", default-features = false }
+windows = { version = "0.62.2", features = [
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17", features = ["bluetoothd"] }
+dbus = { version = "0.9", features = ["vendored"] }
+futures-util = "0.3"
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+ksni = { version = "0.3", features = ["blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
