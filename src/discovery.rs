@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     Mouse,
+    ajazz::AjazzReceiver,
     bluetooth::Bluetooth,
     protocol::{Battery, BatteryFilter},
     receiver::Receiver,
@@ -26,6 +27,7 @@ pub enum Link {
     Wired,
     Bluetooth,
     Receiver,
+    AjazzReceiver,
 }
 
 impl Link {
@@ -34,6 +36,7 @@ impl Link {
             Self::Wired => "USB cable",
             Self::Bluetooth => "Bluetooth",
             Self::Receiver => "USB receiver",
+            Self::AjazzReceiver => "Ajazz AJ159 Apex (2.4 GHz)",
         }
     }
 
@@ -42,6 +45,9 @@ impl Link {
             Self::Bluetooth => Bluetooth::connect()?.map(|mouse| Box::new(mouse) as Box<dyn Mouse>),
             Self::Receiver | Self::Wired => Receiver::connect(read_only, self == Self::Wired)?
                 .map(|mouse| Box::new(mouse) as Box<dyn Mouse>),
+            Self::AjazzReceiver => {
+                AjazzReceiver::connect()?.map(|mouse| Box::new(mouse) as Box<dyn Mouse>)
+            }
         })
     }
 }
@@ -81,7 +87,7 @@ impl Discovery {
             let (send, receive) = mpsc::sync_channel::<Request>(1);
             // Reuse a worker for each transport. A slow OS Bluetooth call cannot stall USB or spawn more workers.
             thread::Builder::new()
-                .name(format!("X11 {} discovery", link.name()))
+                .name(format!("{} discovery", link.name()))
                 .spawn(move || {
                     #[cfg(windows)]
                     let runtime =
@@ -105,7 +111,11 @@ impl Discovery {
         Ok(Self { workers })
     }
 
-    pub fn find(&self, mut stop: impl FnMut() -> Result<bool>) -> Result<Option<Connection>> {
+    pub fn find(
+        &self,
+        require_lighting: bool,
+        mut stop: impl FnMut() -> Result<bool>,
+    ) -> Result<Option<Connection>> {
         let (send, results) = mpsc::channel();
         let deadline = Instant::now() + SEARCH_WINDOW;
         let scan = Scan {
@@ -127,14 +137,18 @@ impl Discovery {
                 return Ok(None);
             }
             match scan.results.recv_timeout(remaining.min(READ_POLL)) {
-                Ok((_, Ok(connection))) => return Ok(Some(connection)),
+                Ok((_, Ok(connection))) => {
+                    if !require_lighting || connection.mouse.supports_lighting() {
+                        return Ok(Some(connection));
+                    }
+                }
                 Ok((link, Err(error))) => errors.push(format!("{}: {error:#}", link.name())),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         if errors.is_empty() {
-            bail!("Waiting for an X11 battery report");
+            bail!("Waiting for a mouse battery report");
         }
         bail!("{}", errors.join(". "));
     }
@@ -145,11 +159,14 @@ mod tests {
     use super::*;
     use crate::protocol::Light;
 
-    struct TestMouse;
+    struct TestMouse(bool);
 
     impl Mouse for TestMouse {
         fn next_battery(&mut self, _: Duration) -> Result<Option<Battery>> {
             unreachable!()
+        }
+        fn supports_lighting(&self) -> bool {
+            self.0
         }
         fn read_light(&self) -> Result<Light> {
             unreachable!()
@@ -174,7 +191,7 @@ mod tests {
             };
             let connection = Connection {
                 link: Link::Receiver,
-                mouse: Box::new(TestMouse),
+                mouse: Box::new(TestMouse(true)),
                 battery,
                 filter: BatteryFilter::default(),
             };
@@ -184,13 +201,39 @@ mod tests {
                 .unwrap();
         });
         let started = Instant::now();
-        let selected = discovery.find(|| Ok(false)).unwrap().unwrap();
+        let selected = discovery.find(false, || Ok(false)).unwrap().unwrap();
         assert!(selected.link == Link::Receiver);
         assert_eq!(selected.battery.percent, 42);
         assert!(started.elapsed() < Duration::from_secs(2));
         worker.join().unwrap();
         let stopped = _slow_worker.try_recv().unwrap();
         assert!(stopped.remaining().is_none());
+    }
+
+    #[test]
+    fn skips_battery_only_mouse_when_restoring_lighting() {
+        let (send, receive) = mpsc::sync_channel::<Request>(1);
+        let discovery = Discovery {
+            workers: vec![send],
+        };
+        let worker = thread::spawn(move || {
+            let request = receive.recv().unwrap();
+            for (link, lighting) in [(Link::AjazzReceiver, false), (Link::Receiver, true)] {
+                let connection = Connection {
+                    link,
+                    mouse: Box::new(TestMouse(lighting)),
+                    battery: Battery {
+                        percent: 42,
+                        external_power: false,
+                    },
+                    filter: BatteryFilter::default(),
+                };
+                request.results.send((link, Ok(connection))).unwrap();
+            }
+        });
+        let selected = discovery.find(true, || Ok(false)).unwrap().unwrap();
+        assert!(selected.link == Link::Receiver);
+        worker.join().unwrap();
     }
 }
 

@@ -25,6 +25,7 @@ const POLL: Duration = Duration::from_millis(150);
 pub struct Display {
     pub charge: Option<u8>,
     pub lighting: bool,
+    pub lighting_available: bool,
     pub charging: bool,
     pub message: String,
 }
@@ -36,12 +37,13 @@ pub struct Control {
 }
 
 impl Control {
-    fn new(lighting: bool) -> Self {
+    fn new(lighting: bool, lighting_available: bool) -> Self {
         Self {
             quit: AtomicBool::new(false),
             toggle: AtomicBool::new(false),
             display: Mutex::new(Display {
                 lighting,
+                lighting_available,
                 ..Display::default()
             }),
         }
@@ -102,7 +104,10 @@ pub fn run() -> Result<()> {
         "the color test requires lighting access"
     );
     let state = State::open()?;
-    let control = Arc::new(Control::new(!options.read_only && state.lighting_enabled()));
+    let control = Arc::new(Control::new(
+        !options.read_only && state.lighting_enabled(),
+        !options.read_only,
+    ));
     if options.mode == Mode::Quit {
         control.quit.store(true, Ordering::Relaxed);
     }
@@ -121,8 +126,14 @@ pub fn run() -> Result<()> {
 
 fn monitor(options: Options, state: State, control: &Control) -> Result<()> {
     let links = match options.link {
+        Some(Link::Receiver) => vec![Link::Receiver, Link::AjazzReceiver],
         Some(link) => vec![link],
-        None => vec![Link::Wired, Link::Bluetooth, Link::Receiver],
+        None => vec![
+            Link::Wired,
+            Link::Bluetooth,
+            Link::Receiver,
+            Link::AjazzReceiver,
+        ],
     };
     #[cfg(windows)]
     let runtime = links
@@ -148,8 +159,10 @@ fn monitor(options: Options, state: State, control: &Control) -> Result<()> {
         read_only: options.read_only,
     };
     loop {
-        let connection = discovery.find(|| {
-            monitor.check_actions()?;
+        let require_lighting = monitor.stopping() && monitor.state.needs_restore();
+        let lighting_available = !monitor.read_only;
+        let connection = discovery.find(require_lighting, || {
+            monitor.check_actions(lighting_available)?;
             Ok(monitor.finished())
         });
         let result = match connection {
@@ -166,7 +179,7 @@ fn monitor(options: Options, state: State, control: &Control) -> Result<()> {
         } else {
             format!("{error:#}")
         };
-        monitor.update_display(None, tooltip);
+        monitor.update_display(None, !monitor.read_only, tooltip);
         thread::sleep(POLL);
     }
 }
@@ -188,8 +201,10 @@ impl Monitor<'_> {
         self.stopping() && (self.read_only || !self.state.needs_restore())
     }
 
-    fn check_actions(&mut self) -> Result<()> {
-        if self.control.toggle.swap(false, Ordering::Relaxed) && !self.read_only && !self.stopping()
+    fn check_actions(&mut self, lighting_available: bool) -> Result<()> {
+        if self.control.toggle.swap(false, Ordering::Relaxed)
+            && lighting_available
+            && !self.stopping()
         {
             self.state.set_lighting_enabled(!self.lighting)?;
             self.lighting = !self.lighting;
@@ -199,11 +214,17 @@ impl Monitor<'_> {
         Ok(())
     }
 
-    fn update_display(&self, battery: Option<Battery>, message: impl Into<String>) {
+    fn update_display(
+        &self,
+        battery: Option<Battery>,
+        lighting_available: bool,
+        message: impl Into<String>,
+    ) {
         *self.control.display.lock().expect("tray display lock") = Display {
             charge: battery.map(|b| b.percent),
             charging: battery.is_some_and(|b| b.external_power),
-            lighting: self.lighting,
+            lighting: self.lighting && lighting_available,
+            lighting_available,
             message: message.into(),
         };
     }
@@ -215,21 +236,30 @@ impl Monitor<'_> {
             mut battery,
             mut filter,
         } = connection;
+        let supports_lighting = mouse.supports_lighting();
+        let lighting_available = supports_lighting && !self.read_only;
         let mut last_signal = Instant::now();
         let mut current_light = None;
         let mut reported = None;
         loop {
-            self.check_actions()?;
+            self.check_actions(lighting_available)?;
             if self.finished() {
                 return Ok(());
             }
             let stopping = self.stopping();
+            if stopping && !supports_lighting {
+                bail!("Wake the Attack Shark X11 to restore lighting and close");
+            }
             let percent = battery.percent;
             let power = if battery.external_power {
                 "external power"
             } else {
                 "on battery"
             };
+            if !supports_lighting && matches!(self.mode, Mode::Test | Mode::Once) {
+                println!("{}: {percent}%", link.name());
+                return Ok(());
+            }
             if self.mode == Mode::Test && !stopping {
                 ensure!(
                     !battery.external_power,
@@ -241,11 +271,17 @@ impl Monitor<'_> {
                 return result.map(|_| ());
             }
             if self.mode == Mode::Tray && reported != Some(battery) {
-                println!("{}: {percent}% ({power})", link.name());
+                let message = if supports_lighting {
+                    println!("{}: {percent}% ({power})", link.name());
+                    ""
+                } else {
+                    println!("{}: {percent}%", link.name());
+                    link.name()
+                };
                 reported = Some(battery);
-                self.update_display(Some(battery), "");
+                self.update_display(Some(battery), lighting_available, message);
             }
-            if self.lighting && !stopping && !battery.external_power {
+            if lighting_available && self.lighting && !stopping && !battery.external_power {
                 let current = match current_light {
                     Some(current) => current,
                     None => self.state.save_original(mouse.as_ref())?,
@@ -255,7 +291,7 @@ impl Monitor<'_> {
                     mouse.write_light(target)?;
                 }
                 current_light = Some(target);
-            } else if !self.read_only && self.state.needs_restore() {
+            } else if lighting_available && self.state.needs_restore() {
                 // Charging uses firmware lighting. Restore the user's profile once.
                 self.state.restore(mouse.as_ref())?;
                 current_light = None;

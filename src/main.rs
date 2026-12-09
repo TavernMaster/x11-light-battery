@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ajazz;
 mod app;
 #[cfg(windows)]
 mod bluetooth;
@@ -20,6 +21,9 @@ use protocol::{Battery, Light};
 
 trait Mouse: Send {
     fn next_battery(&mut self, timeout: Duration) -> Result<Option<Battery>>;
+    fn supports_lighting(&self) -> bool {
+        true
+    }
     fn read_light(&self) -> Result<Light>;
     fn write_light(&self, light: Light) -> Result<()>;
 }

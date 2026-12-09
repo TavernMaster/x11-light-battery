@@ -10,14 +10,16 @@ temporary=
 restart=0
 tty_mode=
 
-x11_usb_paths() {
+mouse_usb_paths() {
     for path in /sys/class/hidraw/hidraw*; do
         [ -e "$path/device" ] || continue
         interface=$(dirname "$(readlink -f "$path/device")")
         usb=$(dirname "$interface")
         [ -r "$interface/bInterfaceNumber" ] && [ -r "$usb/idVendor" ] && [ -r "$usb/idProduct" ] || continue
-        [ "$(cat "$interface/bInterfaceNumber")" = 02 ] && [ "$(cat "$usb/idVendor")" = 1d57 ] || continue
-        case $(cat "$usb/idProduct") in fa55|fa60) printf '%s\n' "$path" ;; esac
+        [ "$(cat "$interface/bInterfaceNumber")" = 02 ] || continue
+        case $(cat "$usb/idVendor"):$(cat "$usb/idProduct") in
+            1d57:fa55|1d57:fa60|3151:5007) printf '%s\n' "$path" ;;
+        esac
     done
 }
 
@@ -37,7 +39,8 @@ cleanup() {
                 sudo chgrp "$group" "$node" && sudo chmod "$mode" "$node" || true
             done < "$temporary/permissions"
         fi
-        rm -f -- "$temporary/x11-indicator" "$temporary/permissions" "$temporary/udev.rules" "$temporary/details"
+        rm -f -- "$temporary/x11-indicator" "$temporary/permissions" "$temporary/udev.rules" \
+            "$temporary/udev.previous" "$temporary/details" "$temporary/test-output"
         rmdir -- "$temporary"
         temporary=
     fi
@@ -58,7 +61,7 @@ download() {
 }
 
 grant_test_access() {
-    for path in $(x11_usb_paths); do
+    for path in $(mouse_usb_paths); do
         node=/dev/${path##*/}
         if [ -r "$node" ] && [ -w "$node" ]; then continue; fi
         command -v sudo >/dev/null 2>&1 || { printf '%s\n' 'Для временного доступа к USB нужен sudo.' >&2; return 1; }
@@ -70,27 +73,33 @@ grant_test_access() {
 
 refresh_devices() {
     sudo udevadm control --reload-rules || return
-    for path in $(x11_usb_paths); do
+    for path in $(mouse_usb_paths); do
         sudo udevadm trigger --action=add "$path" || return
     done
     sudo udevadm settle
 }
 
 install_usb_rule() {
-    [ -f "$rule" ] && return 0
+    cat > "$temporary/udev.rules" <<'RULE' || return
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa55", ENV{X11_LIGHT_BATTERY}="1"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa60", ENV{X11_LIGHT_BATTERY}="1"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", ATTRS{idProduct}=="5007", ENV{X11_LIGHT_BATTERY}="1"
+SUBSYSTEM=="hidraw", ENV{X11_LIGHT_BATTERY}=="1", ATTRS{bInterfaceNumber}=="02", TAG+="uaccess"
+RULE
+    if cmp -s "$temporary/udev.rules" "$rule"; then return 0; fi
     command -v udevadm >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 || {
         printf '%s\n' 'Для настройки USB нужны udevadm и sudo.' >&2; return 1;
     }
-    cat > "$temporary/udev.rules" <<'RULE'
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa55", ENV{X11_LIGHT_BATTERY}="1"
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa60", ENV{X11_LIGHT_BATTERY}="1"
-SUBSYSTEM=="hidraw", ENV{X11_LIGHT_BATTERY}=="1", ATTRS{bInterfaceNumber}=="02", TAG+="uaccess"
-RULE
-    printf '%s\n' 'Настройка доступа к X11 по USB.'
+    if [ -f "$rule" ]; then cp -- "$rule" "$temporary/udev.previous" || return; fi
+    printf '%s\n' 'Настройка доступа к мыши по USB.'
     sudo install -m 644 "$temporary/udev.rules" "$rule" || return
     if ! refresh_devices; then
-        sudo rm -f -- "$rule"
-        sudo udevadm control --reload-rules || true
+        if [ -f "$temporary/udev.previous" ]; then
+            sudo install -m 644 "$temporary/udev.previous" "$rule" || return
+        else
+            sudo rm -f -- "$rule" || return
+        fi
+        refresh_devices || true
         return 1
     fi
 }
@@ -102,15 +111,15 @@ running() {
     return 1
 }
 
-color_test() {
+test_mouse() {
     download || return
     if [ -x "$binary" ] && running; then
         "$binary" --quit || return
         restart=1
     fi
     grant_test_access || return
-    printf '%s\n' 'Снимите мышь с зарядки, пошевелите ею и смотрите на подсветку.'
-    "$temporary/x11-indicator" --test
+    printf '%s\n' 'Снимите мышь с зарядки и пошевелите ею. Если у вас X11, смотрите на подсветку.'
+    "$temporary/x11-indicator" --test > "$temporary/test-output"
 }
 
 install_app() {
@@ -142,7 +151,7 @@ clear_terminal() {
 
 draw_menu() {
     menu_row=0
-    for menu_label in 'Тест цветов' "$1" 'Выход'; do
+    for menu_label in 'Проверка мыши' "$1" 'Выход'; do
         if [ "$menu_row" -eq "$menu_index" ]; then menu_marker='>'; else menu_marker=' '; fi
         printf '\r\033[2K%s %s\n' "$menu_marker" "$menu_label" >&3
         menu_row=$((menu_row + 1))
@@ -224,12 +233,12 @@ main() {
         temporary=$(mktemp -d "${TMPDIR:-/tmp}/mouse-battery.XXXXXXXX")
         case $choice:$action in
             test:*)
-                page='Тест цветов'
-                run_action=color_test
+                page='Проверка мыши'
+                run_action=test_mouse
                 if [ -x "$binary" ]; then
-                    success='Тест цветов завершён.'
+                    success='Проверка мыши завершена.'
                 else
-                    success='Если увидели пять цветов, выберите «Установить».'
+                    success='Если проверка прошла, выберите «Установить».'
                 fi
                 failure='Тест не завершён.'
                 ;;
@@ -248,7 +257,11 @@ main() {
         esac
         printf 'Mouse Battery · %s\n\n' "$page" >&3
         if "$run_action" 2>"$temporary/details"; then status=$success; else status=$failure; fi
-        details=$(cat "$temporary/details")
+        if [ -f "$temporary/test-output" ]; then
+            details=$(cat "$temporary/test-output" "$temporary/details")
+        else
+            details=$(cat "$temporary/details")
+        fi
         cleanup
     done
 }

@@ -20,7 +20,7 @@
             if ($output) { $message += "`n" + ($output -join "`n") }
             throw $message
         }
-        $output | ForEach-Object { Write-Host $_ }
+        $output
     }
 
     function Select-InstallerAction([string] $operation, [string] $status, [bool] $failed) {
@@ -28,7 +28,7 @@
             throw 'Откройте установщик в интерактивном терминале.'
         }
 
-        $choices = @('Тест цветов', $operation, 'Выход')
+        $choices = @('Проверка мыши', $operation, 'Выход')
         $actions = @('test', 'manage', 'exit')
         $selected = 0
         [Console]::Clear()
@@ -70,7 +70,7 @@
         $choice = Select-InstallerAction $action $status $failed
         [Console]::Clear()
         if ($choice -eq 'exit') { break }
-        $page = if ($choice -eq 'test') { 'Тест цветов' } else { $action }
+        $page = if ($choice -eq 'test') { 'Проверка мыши' } else { $action }
         [Console]::WriteLine("Mouse Battery · $page`n")
         $failed = $false
 
@@ -80,7 +80,7 @@
         $restart = $false
         try {
             if ($choice -eq 'manage' -and $present) {
-                Invoke-Indicator $installed '--quit' $temporary
+                $null = Invoke-Indicator $installed '--quit' $temporary
                 if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup }
                 Remove-Item -LiteralPath $installed
                 if (-not (Get-ChildItem -LiteralPath $installDir -Force)) { Remove-Item -LiteralPath $installDir }
@@ -92,12 +92,13 @@
             Invoke-WebRequest -UseBasicParsing -Uri "$base/x11-indicator-windows-x86_64.exe" -OutFile $download
             if ($choice -eq 'test') {
                 if ($present -and (Get-Process -Name x11-indicator -ErrorAction SilentlyContinue | Where-Object Path -EQ $installed)) {
-                    Invoke-Indicator $installed '--quit' $temporary
+                    $null = Invoke-Indicator $installed '--quit' $temporary
                     $restart = $true
                 }
-                Write-Host 'Закройте X11 Mouse, снимите мышь с зарядки и смотрите на подсветку.'
-                Invoke-Indicator $download '--test' $temporary
-                $status = if ($present) { 'Тест цветов завершён.' } else { 'Если увидели пять цветов, выберите «Установить».' }
+                Write-Host 'Закройте фирменную программу мыши, снимите мышь с зарядки и пошевелите ею. Если у вас X11, смотрите на подсветку.'
+                $output = @(Invoke-Indicator $download '--test' $temporary)
+                $result = if ($present) { 'Проверка мыши завершена.' } else { 'Если проверка прошла, выберите «Установить».' }
+                $status = ($output + $result) -join "`n"
                 continue
             }
 

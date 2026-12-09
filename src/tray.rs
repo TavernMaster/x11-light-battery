@@ -114,7 +114,12 @@ pub fn run(
 
     let mut previous = control.display.lock().expect("tray display lock").clone();
     let summary = MenuItem::new(TITLE, false, None);
-    let lighting = CheckMenuItem::new(LIGHTING, true, previous.lighting, None);
+    let lighting = CheckMenuItem::new(
+        LIGHTING,
+        previous.lighting_available,
+        previous.lighting,
+        None,
+    );
     let close = MenuItem::new(CLOSE, true, None);
     let menu = Menu::new();
     menu.append_items(&[&summary, &lighting, &close])?;
@@ -147,6 +152,7 @@ pub fn run(
             let tooltip: String = tooltip.chars().take(120).collect();
             let _ = tray.set_tooltip(Some(tooltip));
             summary.set_text(description);
+            lighting.set_enabled(display.lighting_available);
             lighting.set_checked(display.lighting);
             if display.charge != previous.charge
                 && let Ok(icon) = Icon::from_rgba(rgba(display.charge), SIZE, SIZE)
@@ -229,6 +235,7 @@ pub fn run(
                 .into(),
                 CheckmarkItem {
                     label: LIGHTING.into(),
+                    enabled: self.display.lighting_available,
                     checked: self.display.lighting,
                     activate: Box::new(|tray: &mut Self| {
                         tray.control.toggle.store(true, Ordering::Relaxed);
